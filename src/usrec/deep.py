@@ -70,13 +70,17 @@ class WindowData:
     params: list = field(default_factory=list)     # (N-1, 6) per scan
     proto: list = field(default_factory=list)
     index: np.ndarray | None = None                # (n_windows, 2): scan id, start frame
+    targets: dict | None = None                    # scan key -> (N-1, 6) pseudo-labels replacing the tracker
 
     def __post_init__(self):
         idx = []
         for s_id, s in enumerate(self.scans):
             fr = s.frames()
             self.frames.append(fr)
-            self.params.append(matrix_to_params(local_transforms(s.tforms(), self.T_rigid)).astype(np.float32))
+            if self.targets is not None and s.key in self.targets:
+                self.params.append(np.asarray(self.targets[s.key], np.float32))
+            else:
+                self.params.append(matrix_to_params(local_transforms(s.tforms(), self.T_rigid)).astype(np.float32))
             self.proto.append(protocol_vector(s.protocol))
             n = len(fr)
             idx.append(np.column_stack([np.full(n - self.K + 1, s_id), np.arange(n - self.K + 1)]))
@@ -160,6 +164,7 @@ class TrainConfig:
     multi_step_weight: float = 0.5
     workers: int = 4
     seed: int = SEED
+    init_weights: str | None = None     # e.g. a self-supervised checkpoint; the head is re-initialised
 
 
 def _points_mm(T_scale_full: np.ndarray):
@@ -180,7 +185,7 @@ def point_loss(pred_p, true_p, pts):
 
 
 def train(train_scans, val_scans, T_scale: np.ndarray, T_rigid: np.ndarray, cfg: TrainConfig,
-          out_dir: Path, evaluate_fn=None, log=print):
+          out_dir: Path, evaluate_fn=None, log=print, targets: dict | None = None):
     """Trains one model; keeps the checkpoint with the best validation GPE (if evaluate_fn is given)."""
     import torch
     from torch.utils.data import DataLoader, RandomSampler
@@ -188,7 +193,7 @@ def train(train_scans, val_scans, T_scale: np.ndarray, T_rigid: np.ndarray, cfg:
     seed_everything(cfg.seed)
     out_dir.mkdir(parents=True, exist_ok=True)
     dev = "cuda" if torch.cuda.is_available() else "cpu"
-    data = WindowData(train_scans, T_rigid, cfg.K)
+    data = WindowData(train_scans, T_rigid, cfg.K, targets=targets)
     mu, sd = data.stats()
     np.save(out_dir / "param_stats.npy", np.stack([mu, sd]))
     gen = torch.Generator().manual_seed(cfg.seed)
@@ -197,6 +202,10 @@ def train(train_scans, val_scans, T_scale: np.ndarray, T_rigid: np.ndarray, cfg:
                                               num_samples=cfg.windows_per_epoch, generator=gen),
                         persistent_workers=cfg.workers > 0, pin_memory=True)
     net = build_model(cfg.K, cfg.width).to(dev)
+    if cfg.init_weights:
+        state = torch.load(cfg.init_weights, map_location=dev)
+        missing = net.load_state_dict({k: v for k, v in state.items() if not k.startswith("head.")}, strict=False)
+        log(f"  initialised from {cfg.init_weights} (new: {len(missing.missing_keys)} head tensors)")
     opt = torch.optim.AdamW(net.parameters(), lr=cfg.lr, weight_decay=cfg.weight_decay)
     steps = cfg.epochs * (cfg.windows_per_epoch // cfg.batch)
     sched = torch.optim.lr_scheduler.OneCycleLR(opt, max_lr=cfg.lr, total_steps=steps, pct_start=0.15)
@@ -257,3 +266,73 @@ def predict_scan(net, scan, mu: np.ndarray, sd: np.ndarray, K: int, dev: str, ba
                 acc[i:i + K - 1] += p[j]
                 cnt[i:i + K - 1] += 1
     return params_to_matrix(acc / cnt[:, None])
+
+
+# ----------------------------------------------------------------------------- self-supervised pretraining
+
+GAPS = (1, 2, 3, 4, 6, 8)
+
+
+def pretrain_gap(scans, cfg: TrainConfig, out_dir: Path, log=print, windows_per_epoch: int | None = None) -> Path:
+    """Self-supervised pretext task on scans WITHOUT tracking: predict the frame gap g.
+
+    A window is K frames taken every g frames (i, i+g, i+2g, ...). Telling g = 1 from g = 8 means noticing
+    how far the content moved and how much the speckle decorrelated between frames, which is exactly what
+    motion estimation needs. The label is free: it comes from the frame order, not from a tracker.
+    """
+    import torch
+    import torch.nn as nn
+    from torch.utils.data import DataLoader, RandomSampler
+
+    seed_everything(cfg.seed)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    dev = "cuda" if torch.cuda.is_available() else "cpu"
+    frames = [s.frames() for s in scans]
+    protos = [protocol_vector(s.protocol) for s in scans]
+    span = (cfg.K - 1) * max(GAPS)
+    index = np.concatenate([np.column_stack([np.full(len(f) - span, j), np.arange(len(f) - span)])
+                            for j, f in enumerate(frames)])
+
+    class GapSet:
+        def __len__(self):
+            return len(index) * len(GAPS)
+
+        def __getitem__(self, q):
+            w, g_id = divmod(q, len(GAPS))
+            j, i = index[w]
+            g = GAPS[g_id]
+            return np.array(frames[j][i:i + g * cfg.K:g]), np.int64(g_id), protos[j]
+
+    n = windows_per_epoch or cfg.windows_per_epoch
+    gen = torch.Generator().manual_seed(cfg.seed)
+    loader = DataLoader(GapSet(), batch_size=cfg.batch, drop_last=True, num_workers=cfg.workers,
+                        sampler=RandomSampler(range(len(index) * len(GAPS)), num_samples=n, generator=gen),
+                        persistent_workers=cfg.workers > 0, pin_memory=True)
+    net = build_model(cfg.K, cfg.width).to(dev)
+    net.head[-1] = nn.Linear(256, len(GAPS)).to(dev)          # gap classifier instead of motion
+    opt = torch.optim.AdamW(net.parameters(), lr=cfg.lr, weight_decay=cfg.weight_decay)
+    sched = torch.optim.lr_scheduler.OneCycleLR(opt, max_lr=cfg.lr, total_steps=cfg.epochs * (n // cfg.batch), pct_start=0.15)
+    scaler = torch.amp.GradScaler(enabled=dev == "cuda")
+    lossf = nn.CrossEntropyLoss()
+    for ep in range(cfg.epochs):
+        net.train()
+        t0, tot, acc, nb = time.time(), 0.0, 0.0, 0
+        for x, y, pr in loader:
+            x, y, pr = x.to(dev).float() / 255.0, y.to(dev), pr.to(dev).float()
+            with torch.autocast(device_type="cuda", dtype=torch.float16, enabled=dev == "cuda"):
+                d = x[:, 1:] - x[:, :-1]
+                h = net.pool(net.body(net.stem(torch.cat([x, d], 1)))).flatten(1)
+                z = net.head(torch.cat([h, pr], 1))
+            loss = lossf(z.float(), y)
+            opt.zero_grad(set_to_none=True)
+            scaler.scale(loss).backward()
+            scaler.step(opt)
+            scaler.update()
+            sched.step()
+            tot += float(loss.detach())
+            acc += float((z.argmax(1) == y).float().mean())
+            nb += 1
+        log(f"  [ssl gap] epoch {ep + 1} loss {tot / nb:.3f} acc {acc / nb:.3f} ({(time.time() - t0) / 60:.1f} min)")
+    path = out_dir / "ssl_gap.pt"
+    torch.save(net.state_dict(), path)
+    return path
