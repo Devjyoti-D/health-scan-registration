@@ -1,0 +1,34 @@
+# Data is never committed (see download_data.py)
+data/
+*.zip
+*.part
+*.h5
+*.mha
+*.nii
+*.nii.gz
+
+# Private working notes
+lab_notes/
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.ipynb_checkpoints/
+.venv/
+venv/
+
+# Large intermediate outputs and checkpoints
+results/cache/
+checkpoints/
+*.npy
+*.npz
+*.pt
+
+# OS / editor
+.DS_Store
+Thumbs.db
+desktop.ini
+.vscode/
+.idea/
