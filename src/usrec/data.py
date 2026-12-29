@@ -76,6 +76,15 @@ class Scan:
     extra: dict = field(default_factory=dict)
 
 
+def _landmark_file(base: Path, subj: str) -> Path | None:
+    # landmark.zip unpacks to the split folder itself; the challenge code uses landmarks/ or landmark/
+    for d in (base / "landmarks", base / "landmark", base):
+        f = d / f"landmark_{subj}.h5"
+        if f.exists():
+            return f
+    return None
+
+
 def find_scans(root: Path | None = None, splits=("train", "val")) -> list[ScanRef]:
     root = Path(root) if root is not None else data_root()
     out: list[ScanRef] = []
@@ -84,15 +93,14 @@ def find_scans(root: Path | None = None, splits=("train", "val")) -> list[ScanRe
         if (base / "frames_transfs").exists():          # training layout
             for p in sorted((base / "frames_transfs").glob("*/*.h5")):
                 subj = p.parent.name
-                lm = base / "landmarks" / f"landmark_{subj}.h5"
-                out.append(ScanRef(subj, p.stem, p, p, lm if lm.exists() else None, split))
+                lm = _landmark_file(base, subj)
+                out.append(ScanRef(subj, p.stem, p, p, lm, split))
         if (base / "frames").exists() and (base / "transfs").exists():   # validation layout
             for p in sorted((base / "frames").glob("*/*.h5")):
                 subj = p.parent.name
                 t = base / "transfs" / subj / p.name
-                lm = base / "landmark" / f"landmark_{subj}.h5"
                 if t.exists():
-                    out.append(ScanRef(subj, p.stem, p, t, lm if lm.exists() else None, split))
+                    out.append(ScanRef(subj, p.stem, p, t, _landmark_file(base, subj), split))
     return out
 
 

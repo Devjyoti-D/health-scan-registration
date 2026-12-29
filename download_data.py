@@ -11,6 +11,11 @@ Usage
     python download_data.py                     # validation set only (4.8 GB)
     python download_data.py --parts val 1 2 3   # everything (~89 GB of zips)
     python download_data.py --data-dir D:/tus_rec
+    python download_data.py --parts 1 2 --no-extract   # keep the training zips packed (see below)
+
+The training h5 files are stored uncompressed: unpacked, the two training zips need about 174 GB.
+``scripts/prepare_frames.py`` can read scans straight out of the zips and cache downsampled frames
+instead, which needs about a quarter of that.
 
 The target folder defaults to $USREC_DATA_DIR, or ./data if that is not set.
 """
@@ -97,6 +102,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--data-dir", type=Path, default=default_data_dir())
     ap.add_argument("--parts", nargs="+", choices=list(RECORDS), default=["val"])
     ap.add_argument("--keep-zip", action="store_true", help="keep archives after extraction")
+    ap.add_argument("--no-extract", action="store_true", help="download and verify the zips but do not unpack them")
     args = ap.parse_args(argv)
 
     zip_dir = args.data_dir / "zips"
@@ -125,7 +131,9 @@ def main(argv: list[str] | None = None) -> int:
                     dest.unlink()
                     return 1
                 print(f"[ ok ] MD5 verified for {name}")
-            if name.endswith(".zip"):
+            if name.endswith(".zip") and args.no_extract:
+                print(f"[keep ] {name} left packed in {zip_dir}")
+            elif name.endswith(".zip"):
                 print(f"[unzip] {name}")
                 safe_extract(dest, raw_dir)
                 if not args.keep_zip:
