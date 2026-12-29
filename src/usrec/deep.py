@@ -86,6 +86,17 @@ class WindowData:
             idx.append(np.column_stack([np.full(n - self.K + 1, s_id), np.arange(n - self.K + 1)]))
         self.index = np.concatenate(idx)
 
+    def __getstate__(self):
+        # np.memmap pickles its whole contents, which would copy tens of GB into every DataLoader worker
+        # on Windows (spawn). Send only the scans and reopen the memmaps on the other side.
+        st = self.__dict__.copy()
+        st["frames"] = None
+        return st
+
+    def __setstate__(self, st):
+        self.__dict__.update(st)
+        self.frames = [s.frames() for s in self.scans]
+
     def stats(self) -> tuple[np.ndarray, np.ndarray]:
         allp = np.concatenate(self.params)
         return allp.mean(0), allp.std(0) + 1e-9
@@ -273,6 +284,37 @@ def predict_scan(net, scan, mu: np.ndarray, sd: np.ndarray, K: int, dev: str, ba
 GAPS = (1, 2, 3, 4, 6, 8)
 
 
+class GapSet:
+    """Dataset for the frame-gap pretext task. Module level (not a closure) so DataLoader workers can pickle
+    it on Windows; the memmaps are reopened in each worker instead of being copied."""
+
+    def __init__(self, scans, K: int):
+        self.scans, self.K = scans, K
+        self.protos = [protocol_vector(s.protocol) for s in scans]
+        self.frames = [s.frames() for s in scans]
+        span = (K - 1) * max(GAPS)
+        self.index = np.concatenate([np.column_stack([np.full(len(f) - span, j), np.arange(len(f) - span)])
+                                     for j, f in enumerate(self.frames)])
+
+    def __getstate__(self):
+        st = self.__dict__.copy()
+        st["frames"] = None
+        return st
+
+    def __setstate__(self, st):
+        self.__dict__.update(st)
+        self.frames = [s.frames() for s in self.scans]
+
+    def __len__(self):
+        return len(self.index) * len(GAPS)
+
+    def __getitem__(self, q):
+        w, g_id = divmod(q, len(GAPS))
+        j, i = self.index[w]
+        g = GAPS[g_id]
+        return np.array(self.frames[j][i:i + g * self.K:g]), np.int64(g_id), self.protos[j]
+
+
 def pretrain_gap(scans, cfg: TrainConfig, out_dir: Path, log=print, windows_per_epoch: int | None = None) -> Path:
     """Self-supervised pretext task on scans WITHOUT tracking: predict the frame gap g.
 
@@ -287,25 +329,12 @@ def pretrain_gap(scans, cfg: TrainConfig, out_dir: Path, log=print, windows_per_
     seed_everything(cfg.seed)
     out_dir.mkdir(parents=True, exist_ok=True)
     dev = "cuda" if torch.cuda.is_available() else "cpu"
-    frames = [s.frames() for s in scans]
-    protos = [protocol_vector(s.protocol) for s in scans]
-    span = (cfg.K - 1) * max(GAPS)
-    index = np.concatenate([np.column_stack([np.full(len(f) - span, j), np.arange(len(f) - span)])
-                            for j, f in enumerate(frames)])
-
-    class GapSet:
-        def __len__(self):
-            return len(index) * len(GAPS)
-
-        def __getitem__(self, q):
-            w, g_id = divmod(q, len(GAPS))
-            j, i = index[w]
-            g = GAPS[g_id]
-            return np.array(frames[j][i:i + g * cfg.K:g]), np.int64(g_id), protos[j]
+    data = GapSet(scans, cfg.K)
+    index = data.index
 
     n = windows_per_epoch or cfg.windows_per_epoch
     gen = torch.Generator().manual_seed(cfg.seed)
-    loader = DataLoader(GapSet(), batch_size=cfg.batch, drop_last=True, num_workers=cfg.workers,
+    loader = DataLoader(data, batch_size=cfg.batch, drop_last=True, num_workers=cfg.workers,
                         sampler=RandomSampler(range(len(index) * len(GAPS)), num_samples=n, generator=gen),
                         persistent_workers=cfg.workers > 0, pin_memory=True)
     net = build_model(cfg.K, cfg.width).to(dev)

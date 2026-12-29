@@ -36,9 +36,10 @@ def load_pred(method: str, key: str) -> np.ndarray | None:
     return params_to_matrix(np.load(f)) if f.exists() else None
 
 
-def scans_by_split() -> dict[str, list[CachedScan]]:
+def scans_by_split(factor: int = 2) -> dict[str, list[CachedScan]]:
+    """Cached scans per split. factor picks the frame cache (ds2 for the classic method, ds4 for the CNN)."""
     out = {"train": [], "test": [], "val": []}
-    for s in load_index():
+    for s in load_index(factor):
         sp = split_of(s.subject)
         if sp in out:
             out[sp].append(s)

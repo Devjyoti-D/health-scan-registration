@@ -59,6 +59,7 @@ def main() -> None:
     ap.add_argument("--windows", type=int, default=60000)
     ap.add_argument("--workers", type=int, default=4)
     ap.add_argument("--classic-k", type=int, default=2)
+    ap.add_argument("--factor", type=int, default=4, help="frame cache for the CNN (the classic method always uses ds2)")
     args = ap.parse_args()
 
     import torch
@@ -67,7 +68,8 @@ def main() -> None:
     T_scale_ds = T_scale.copy()
     T_scale_ds[0, 0] *= 2
     T_scale_ds[1, 1] *= 2
-    sp = scans_by_split()
+    sp = scans_by_split(args.factor)
+    sp2 = {s.key: s for s in scans_by_split(2)["train"]}     # ds2 copies for the classic pseudo-labeller
     order = tracked_order(sorted({s.subject for s in sp["train"]}))
     (ROOT / "results" / "tables").mkdir(parents=True, exist_ok=True)
     pd.DataFrame({"rank": range(1, len(order) + 1), "subject": order}).to_csv(
@@ -97,9 +99,9 @@ def main() -> None:
             cfg = TrainConfig(epochs=args.epochs, windows_per_epoch=args.windows, workers=args.workers)
             scans, targets = lab, None
             if method == "pseudo":
-                est = ClassicEstimator(k=args.classic_k).fit(lab, T_rigid, T_scale_ds)   # tracked subjects only
+                est = ClassicEstimator(k=args.classic_k).fit([sp2[s.key] for s in lab], T_rigid, T_scale_ds)   # tracked subjects only
                 with ProcessPoolExecutor(6, initializer=_init, initargs=(est,)) as ex:
-                    targets = dict(ex.map(_pseudo_one, [(s, T_scale_ds) for s in unlab], chunksize=4))
+                    targets = dict(ex.map(_pseudo_one, [(sp2[s.key], T_scale_ds) for s in unlab], chunksize=4))
                 scans = lab + unlab
             if method == "ssl":
                 cfg.init_weights = str(ssl_path)

@@ -36,13 +36,14 @@ def main() -> None:
     ap.add_argument("--lr", type=float, default=1e-3)
     ap.add_argument("--multi", type=float, default=0.5, help="weight of the combined-step loss")
     ap.add_argument("--workers", type=int, default=4)
+    ap.add_argument("--factor", type=int, default=4, help="frame cache: ds4 (120 x 160) fits in RAM, ds2 does not")
     ap.add_argument("--train-subjects", type=int, default=40, help="use only the first n training subjects")
     ap.add_argument("--predict-only", action="store_true")
     args = ap.parse_args()
 
     import torch
     T_scale, T_rigid = calibration()
-    sp = scans_by_split()
+    sp = scans_by_split(args.factor)
     subs = sorted({s.subject for s in sp["train"]})[: args.train_subjects]
     train_scans = [s for s in sp["train"] if s.subject in subs]
     sel_scans = sp["val"][::3]
