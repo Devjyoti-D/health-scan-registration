@@ -23,6 +23,7 @@ from usrec.classic import ClassicEstimator  # noqa: E402
 from usrec.data import calibration  # noqa: E402
 from usrec.evaluate import MeanMotion, zero_motion  # noqa: E402
 from usrec.experiment import save_pred, scans_by_split, score_method  # noqa: E402
+from usrec.geometry import local_transforms, matrix_to_params, params_to_matrix  # noqa: E402
 
 _EST = None
 
@@ -59,6 +60,11 @@ def main() -> None:
     mm = MeanMotion().fit(sp["train"], T_rigid)
     for s in eval_scans:
         save_pred("mean_motion", s.key, mm.predict(s, len(s.tforms())))
+    # reference only, NOT a method: uses the scan's own tracker data to get its true average step.
+    # Shows how much error is left once the overall speed and direction are exactly right.
+    for s in eval_scans:
+        p = matrix_to_params(local_transforms(s.tforms(), T_rigid)).mean(0)
+        save_pred("oracle_scan_mean", s.key, np.tile(params_to_matrix(p), (len(s.tforms()) - 1, 1, 1)))
 
     best = None
     for k in args.k:
