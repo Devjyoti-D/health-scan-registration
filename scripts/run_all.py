@@ -39,6 +39,16 @@ def main() -> None:
     run("scripts/fuse_estimates.py", "--deep", "deep_k4_e30", "--classic", "classic_k4")
     if not a.skip_label_efficiency:
         run("scripts/label_efficiency.py", "--epochs", "12", "--classic-k", "4")      # ~2.5 h
+    run("scripts/train_deep.py", "--tag", "seq_l32", "--arch", "seq", "--K", "32", "--batch", "12",
+        "--windows", "15000", "--epochs", "20", "--pred-stride", "8")                  # ~1.5 h alone
+    run("scripts/train_multigap.py", "--tag", "mg", "--epochs", "20")                  # ~1.5 h alone
+    run("scripts/run_posegraph.py", "--name", "mg_chain", "--gaps", "1")
+    run("scripts/run_posegraph.py", "--name", "pg_mg", "--gaps", "1", "2", "4", "8", "16", "32", "--beta", "0")
+    run("scripts/run_posegraph.py", "--name", "pg_cnn_mg", "--steps", "deep_k4_e30", "--gaps", "4", "8", "16", "32",
+        "--beta", "0.5")
+    for f in range(5):                                                                 # ~35 min each
+        run("scripts/train_deep.py", "--tag", f"cf{f}_k4_e30", "--epochs", "30", "--fold", str(f))
+    run("scripts/bias_correct.py")
     run("scripts/evaluate_all.py")
     run("scripts/make_figures.py", "--split", "val")
     run("scripts/make_figures.py", "--split", "test")
