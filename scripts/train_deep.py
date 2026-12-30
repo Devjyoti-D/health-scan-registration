@@ -2,6 +2,7 @@
 
     python scripts/train_deep.py --tag deep_k4 [--epochs 12] [--windows 60000] [--K 4]
     python scripts/train_deep.py --tag seq_l32 --arch seq --K 32 --batch 12 --windows 15000 --pred-stride 8
+    python scripts/train_deep.py --tag cf0_k4_e30 --epochs 30 --fold 0      # cross-fitting, see bias_correct.py
     python scripts/train_deep.py --tag deep_k4 --predict-only     # reuse results/cache/models/<tag>/best.pt
 
 Model selection: after every epoch the model is scored (GPE) on every 3rd validation scan (24 of 72);
@@ -42,6 +43,8 @@ def main() -> None:
     ap.add_argument("--arch", default="cnn", choices=["cnn", "seq"], help="seq = pair CNN + transformer (src/usrec/seq.py)")
     ap.add_argument("--batch", type=int, default=48)
     ap.add_argument("--pred-stride", type=int, default=1, help="window stride at prediction time (seq: use K // 4)")
+    ap.add_argument("--fold", type=int, default=None, help="cross-fitting: leave out training fold F (of --folds)")
+    ap.add_argument("--folds", type=int, default=5)
     ap.add_argument("--predict-only", action="store_true")
     args = ap.parse_args()
 
@@ -49,6 +52,12 @@ def main() -> None:
     T_scale, T_rigid = calibration()
     sp = scans_by_split(args.factor)
     subs = sorted({s.subject for s in sp["train"]})[: args.train_subjects]
+    held_out = []
+    if args.fold is not None:
+        # subjects are dealt to folds in sorted order (000, 005, ... go to fold 0 etc.), so folds are fixed
+        held = set(subs[args.fold::args.folds])
+        held_out = [s for s in sp["train"] if s.subject in held]
+        subs = [x for x in subs if x not in held]
     train_scans = [s for s in sp["train"] if s.subject in subs]
     sel_scans = sp["val"][::3]
     out = results_cache() / "models" / args.tag
@@ -70,9 +79,10 @@ def main() -> None:
     net = make_net(cfg).to(dev)
     net.load_state_dict(torch.load(out / "best.pt", map_location=dev))
     mu, sd = np.load(out / "param_stats.npy")
-    for s in sp["val"] + sp["test"]:
+    todo = held_out + sp["val"] + sp["test"]          # held_out = out-of-fold training scans (cross-fitting only)
+    for s in todo:
         save_pred(args.tag, s.key, predict_scan(net, s, mu, sd, cfg.K, dev, stride=args.pred_stride))
-    print(f"predictions saved for {len(sp['val']) + len(sp['test'])} scans", flush=True)
+    print(f"predictions saved for {len(todo)} scans ({len(held_out)} out-of-fold)", flush=True)
 
 
 if __name__ == "__main__":
