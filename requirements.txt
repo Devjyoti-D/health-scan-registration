@@ -4,3 +4,4 @@ matplotlib>=3.8
 pandas>=2.1
 h5py>=3.10
 pytest>=8.0
+torch>=2.2  # CUDA build recommended, see pytorch.org for the right index URL
