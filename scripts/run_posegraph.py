@@ -87,8 +87,10 @@ def main() -> None:
         for key, out, info in ex.map(_one, jobs, chunksize=2):
             save_pred(args.name, key, out)
             rows.append({"scan": key, **info})
-    (ROOT / "results" / "tables").mkdir(parents=True, exist_ok=True)
-    pd.DataFrame(rows).to_csv(ROOT / "results" / "tables" / f"posegraph_{args.name}.csv", index=False)
+    # tuning runs (val only) stay in the cache, final runs go to results/tables
+    tdir = ROOT / "results" / "tables" if args.split == "all" else results_cache() / "tables"
+    tdir.mkdir(parents=True, exist_ok=True)
+    pd.DataFrame(rows).to_csv(tdir / f"posegraph_{args.name}.csv", index=False)
     print(f"{args.name}: solved {len(rows)} scans")
 
 
