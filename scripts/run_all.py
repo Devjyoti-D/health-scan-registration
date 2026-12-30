@@ -49,9 +49,15 @@ def main() -> None:
     for f in range(5):                                                                 # ~35 min each
         run("scripts/train_deep.py", "--tag", f"cf{f}_k4_e30", "--epochs", "30", "--fold", str(f))
     run("scripts/bias_correct.py")
+    for split in ("val", "test"):                                                      # phase 2, ~1 min each
+        run("scripts/anchor_length.py", "--split", split)
     run("scripts/evaluate_all.py")
+    run("scripts/conformal_drift.py", "--split", "val")                               # ~10 min (train OOF stats)
+    run("scripts/conformal_drift.py", "--split", "test")
+    run("scripts/pair_selfcal.py", "--split", "val", "--tag", "pair")                  # val only, ~10 min on a GPU
     run("scripts/make_figures.py", "--split", "val")
     run("scripts/make_figures.py", "--split", "test")
+    run("scripts/phase2_figures.py")
 
 
 if __name__ == "__main__":
