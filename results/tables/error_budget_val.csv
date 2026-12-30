@@ -1,0 +1,11 @@
+,GPE
+as predicted,7.292
+true rz,7.457
+true ry,7.654
+true rx,7.304
+true tx,6.703
+true ty,7.548
+true tz,6.168
+true rotations,8.042
+true translations,5.704
+true mean step (all 6),3.572
