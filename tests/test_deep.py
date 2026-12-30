@@ -29,3 +29,25 @@ def test_model_output_shape_and_protocol_flags():
     out = net(torch.zeros(2, 4, 240, 320), torch.zeros(2, 4))
     assert out.shape == (2, 3, 6)
     assert protocol_vector({"plane": "Per", "direction": "PtD", "shape": "L", "arm": "LH"}).tolist() == [1, 0, 1, 0]
+
+
+def test_seq_model_shapes_and_grad():
+    import torch
+    from usrec.seq import build_seq_model
+    net = build_seq_model(L=6, width=8, d_model=32, layers=1, heads=4)
+    x = torch.rand(2, 6, 60, 80, requires_grad=False)
+    out = net(x, torch.zeros(2, 4))
+    assert out.shape == (2, 5, 6)
+    out.sum().backward()
+    assert net.pos.grad is not None
+
+
+def test_multigap_positions_and_shapes():
+    import torch
+    from usrec.multigap import build_multigap_model, positions
+    p = positions(10, 8)
+    assert p.tolist() == [10, 11, 12, 13, 14, 15, 16, 17, 18, 19]
+    assert positions(0, 1).tolist()[-2:] == [1, 2]
+    net = build_multigap_model(width=8, d_model=32, heads=4)
+    z, logb = net(torch.rand(3, 10, 60, 80), torch.tensor([0, 2, 5]), torch.zeros(3, 4))
+    assert z.shape == (3, 6) and logb.shape == (3, 6)
