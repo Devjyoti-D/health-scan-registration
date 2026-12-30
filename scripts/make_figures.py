@@ -162,7 +162,7 @@ def fig_protocol(df: pd.DataFrame, split: str) -> pd.DataFrame:
     wbar = 0.26
     for i, (m, col) in enumerate(((MAIN, C["pred"]), ("classic_k4", C["alt"]), ("mean_motion", C["muted"]))):
         ax.bar(x + (i - 1) * wbar, t.loc[m].values, wbar * 0.92, color=col, label=LABELS[m])
-    shape = {"L": "line", "C": "circle", "S": "loop"}
+    shape = {"L": "straight", "C": "C-shape", "S": "S-shape"}
     plane = {"Par": "parallel", "Per": "perpendicular"}
     ax.set_xticks(x, [f"{plane[p]}\n{shape[s]}" for p, s in t.columns])
     ax.set_ylabel("mean GPE (mm)")
