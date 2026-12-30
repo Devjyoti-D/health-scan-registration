@@ -1,6 +1,7 @@
 """Train the CNN motion estimator on the training subjects and predict val + test.
 
     python scripts/train_deep.py --tag deep_k4 [--epochs 12] [--windows 60000] [--K 4]
+    python scripts/train_deep.py --tag seq_l32 --arch seq --K 32 --batch 12 --windows 15000 --pred-stride 8
     python scripts/train_deep.py --tag deep_k4 --predict-only     # reuse results/cache/models/<tag>/best.pt
 
 Model selection: after every epoch the model is scored (GPE) on every 3rd validation scan (24 of 72);
@@ -21,7 +22,7 @@ import numpy as np  # noqa: E402
 import pandas as pd  # noqa: E402
 
 from usrec.data import calibration  # noqa: E402
-from usrec.deep import TrainConfig, build_model, predict_scan, train  # noqa: E402
+from usrec.deep import TrainConfig, make_net, predict_scan, train  # noqa: E402
 from usrec.evaluate import evaluate_scan  # noqa: E402
 from usrec.experiment import results_cache, save_pred, scans_by_split  # noqa: E402
 
@@ -38,6 +39,9 @@ def main() -> None:
     ap.add_argument("--workers", type=int, default=4)
     ap.add_argument("--factor", type=int, default=4, help="frame cache: ds4 (120 x 160) fits in RAM, ds2 does not")
     ap.add_argument("--train-subjects", type=int, default=40, help="use only the first n training subjects")
+    ap.add_argument("--arch", default="cnn", choices=["cnn", "seq"], help="seq = pair CNN + transformer (src/usrec/seq.py)")
+    ap.add_argument("--batch", type=int, default=48)
+    ap.add_argument("--pred-stride", type=int, default=1, help="window stride at prediction time (seq: use K // 4)")
     ap.add_argument("--predict-only", action="store_true")
     args = ap.parse_args()
 
@@ -49,12 +53,13 @@ def main() -> None:
     sel_scans = sp["val"][::3]
     out = results_cache() / "models" / args.tag
     cfg = TrainConfig(K=args.K, width=args.width, epochs=args.epochs, windows_per_epoch=args.windows, lr=args.lr,
-                      multi_step_weight=args.multi, workers=args.workers)
+                      multi_step_weight=args.multi, workers=args.workers,
+                      batch=args.batch, arch=args.arch)
     dev = "cuda" if torch.cuda.is_available() else "cpu"
     print(f"{args.tag}: {len(train_scans)} training scans from {len(subs)} subjects, {dev}", flush=True)
 
     def ev(net, scans, mu, sd, K, d):
-        g = [evaluate_scan(s.tforms(), predict_scan(net, s, mu, sd, K, d), T_scale, T_rigid, step=8)["GPE"] for s in scans]
+        g = [evaluate_scan(s.tforms(), predict_scan(net, s, mu, sd, K, d, stride=args.pred_stride), T_scale, T_rigid, step=8)["GPE"] for s in scans]
         return {"val_GPE": float(np.mean(g))}
 
     if not args.predict_only:
@@ -62,11 +67,11 @@ def main() -> None:
         pd.DataFrame(hist).to_csv(out / "history.csv", index=False)
         (out / "config.json").write_text(json.dumps({**vars(args), "train_scans": len(train_scans)}, indent=1))
 
-    net = build_model(cfg.K, cfg.width).to(dev)
+    net = make_net(cfg).to(dev)
     net.load_state_dict(torch.load(out / "best.pt", map_location=dev))
     mu, sd = np.load(out / "param_stats.npy")
     for s in sp["val"] + sp["test"]:
-        save_pred(args.tag, s.key, predict_scan(net, s, mu, sd, cfg.K, dev))
+        save_pred(args.tag, s.key, predict_scan(net, s, mu, sd, cfg.K, dev, stride=args.pred_stride))
     print(f"predictions saved for {len(sp['val']) + len(sp['test'])} scans", flush=True)
 
 

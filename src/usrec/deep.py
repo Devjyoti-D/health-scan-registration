@@ -176,6 +176,14 @@ class TrainConfig:
     workers: int = 4
     seed: int = SEED
     init_weights: str | None = None     # e.g. a self-supervised checkpoint; the head is re-initialised
+    arch: str = "cnn"                   # "cnn" (K stacked frames) or "seq" (pair CNN + transformer, see seq.py)
+
+
+def make_net(cfg: "TrainConfig"):
+    if cfg.arch == "seq":
+        from .seq import build_seq_model
+        return build_seq_model(cfg.K, cfg.width)
+    return build_model(cfg.K, cfg.width)
 
 
 def _points_mm(T_scale_full: np.ndarray):
@@ -212,7 +220,7 @@ def train(train_scans, val_scans, T_scale: np.ndarray, T_rigid: np.ndarray, cfg:
                         sampler=RandomSampler(range(len(data.index)), replacement=False,
                                               num_samples=cfg.windows_per_epoch, generator=gen),
                         persistent_workers=cfg.workers > 0, pin_memory=True)
-    net = build_model(cfg.K, cfg.width).to(dev)
+    net = make_net(cfg).to(dev)
     if cfg.init_weights:
         state = torch.load(cfg.init_weights, map_location=dev)
         missing = net.load_state_dict({k: v for k, v in state.items() if not k.startswith("head.")}, strict=False)
@@ -256,8 +264,12 @@ def train(train_scans, val_scans, T_scale: np.ndarray, T_rigid: np.ndarray, cfg:
 
 # ----------------------------------------------------------------------------- inference
 
-def predict_scan(net, scan, mu: np.ndarray, sd: np.ndarray, K: int, dev: str, batch: int = 64) -> np.ndarray:
-    """Local transforms (N-1, 4, 4) for a whole scan: overlapping windows, averaged per step."""
+def predict_scan(net, scan, mu: np.ndarray, sd: np.ndarray, K: int, dev: str, batch: int = 64,
+                 stride: int = 1) -> np.ndarray:
+    """Local transforms (N-1, 4, 4) for a whole scan: overlapping windows, averaged per step.
+
+    stride > 1 skips window starts (used for the long-window sequence model); the last window always
+    ends on the last frame so every step is covered."""
     import torch
     fr = scan.frames()
     n = len(fr)
@@ -265,7 +277,7 @@ def predict_scan(net, scan, mu: np.ndarray, sd: np.ndarray, K: int, dev: str, ba
     acc = np.zeros((n - 1, 6))
     cnt = np.zeros(n - 1)
     net.eval()
-    starts = np.arange(n - K + 1)
+    starts = np.unique(np.r_[np.arange(0, n - K + 1, stride), n - K])
     with torch.no_grad():
         for b in range(0, len(starts), batch):
             ss = starts[b:b + batch]
